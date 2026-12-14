@@ -702,6 +702,29 @@ class PowerConnectTests(unittest.TestCase):
         parsed = powerconnect.parse_datetime("2026-12-14T12:00:00+05:30", "Failure time")
         self.assertEqual(parsed.utcoffset().total_seconds(), 19800)
 
+    def test_count_line_houses_uses_typed_optional_filter(self):
+        class Result:
+            def fetchone(self):
+                return {"count": 2}
+
+        class Connection:
+            def __init__(self):
+                self.query = None
+                self.parameters = None
+
+            def execute(self, query, parameters):
+                self.query = query
+                self.parameters = parameters
+                return Result()
+
+        connection = Connection()
+        self.assertEqual(
+            powerconnect.count_line_houses(connection, "TR-1", "LINE-A", "off"),
+            2,
+        )
+        self.assertNotIn("IS NULL", connection.query)
+        self.assertEqual(connection.parameters, ("TR-1", "LINE-A", "off"))
+
     def test_unconfigured_database_returns_clear_service_error(self):
         with patch.object(powerconnect, "ensure_schema", side_effect=RuntimeError("DATABASE_URL is not configured.")):
             with patch.dict(os.environ, {"ADMIN_USERNAME": "demo", "ADMIN_PASSWORD": "demo"}):

@@ -427,14 +427,22 @@ def outage_rows(connection, active_only: bool = False):
 
 
 def count_line_houses(connection, transformer_id: str, line_group: str, status: str | None = None) -> int:
-    row = connection.execute(
-        """
-        SELECT COUNT(*)::INTEGER AS count FROM houses
-        WHERE transformer_id = %s AND line_group = %s
-          AND (%s IS NULL OR supply_status = %s)
-        """,
-        (transformer_id, line_group, status, status),
-    ).fetchone()
+    if status is None:
+        row = connection.execute(
+            """
+            SELECT COUNT(*)::INTEGER AS count FROM houses
+            WHERE transformer_id = %s AND line_group = %s
+            """,
+            (transformer_id, line_group),
+        ).fetchone()
+    else:
+        row = connection.execute(
+            """
+            SELECT COUNT(*)::INTEGER AS count FROM houses
+            WHERE transformer_id = %s AND line_group = %s AND supply_status = %s
+            """,
+            (transformer_id, line_group, status),
+        ).fetchone()
     return row["count"]
 
 
@@ -1438,8 +1446,7 @@ def delete_report(report_id: int):
 @app.errorhandler(psycopg.Error)
 def handle_database_error(error):
     logger.exception("Database request failed: %s", error)
-    detail = str(error).strip() or "Unknown PostgreSQL error"
-    return jsonify(error="The database request failed. Please try again.", detail=detail), 503
+    return jsonify(error="The database request failed. Please try again."), 503
 
 
 @app.errorhandler(psycopg.errors.UniqueViolation)
