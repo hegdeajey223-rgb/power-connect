@@ -114,6 +114,7 @@ function renderOverview(data) {
         <td>Not retained</td>
         <td><span class="table-status ${report.review_status === "pending" ? "investigating" : report.review_status === "reviewed" ? "resolved-status" : "assessing"}">${escapeHtml(report.review_status)}</span>
           ${report.review_status === "pending" ? `<button class="small-action" data-review="${report.id}" data-review-status="reviewed">Review</button><button class="small-action danger-action" data-review="${report.id}" data-review-status="rejected">Reject</button>` : ""}
+          <button class="small-action danger-action" data-delete-report="${report.id}">Delete report</button>
         </td>
       </tr>`).join("")
     : '<tr><td colspan="5" class="empty-state">No resident reports have been submitted.</td></tr>';
@@ -237,6 +238,12 @@ document.addEventListener("click", async (event) => {
       });
       await loadOverview();
       showToast(`Report ${target.dataset.reviewStatus}.`);
+    }
+    if (target.dataset.deleteReport) {
+      if (!confirm("Permanently delete this report? Its outage tracking record will remain.")) return;
+      await requestApi(`/api/admin/reports/${target.dataset.deleteReport}`, { method: "DELETE" });
+      await loadOverview();
+      showToast("Report deleted. Outage tracking was kept.");
     }
   } catch (error) {
     showToast(error.message);

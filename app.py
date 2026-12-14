@@ -849,6 +849,19 @@ def review_report(report_id: int):
     return jsonify(updated=True)
 
 
+@app.delete("/api/admin/reports/<int:report_id>")
+@require_admin
+def delete_report(report_id: int):
+    with get_connection() as connection:
+        result = connection.execute(
+            "DELETE FROM resident_reports WHERE id = %s",
+            (report_id,),
+        )
+        if result.rowcount == 0:
+            return jsonify(error="Report was not found."), 404
+    return jsonify(deleted=True)
+
+
 @app.errorhandler(psycopg.Error)
 def handle_database_error(error):
     logger.exception("Database request failed: %s", error)

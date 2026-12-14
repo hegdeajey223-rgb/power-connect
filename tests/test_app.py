@@ -32,6 +32,46 @@ class PowerConnectTests(unittest.TestCase):
             response = self.client.get("/api/admin/overview")
         self.assertEqual(response.status_code, 401)
 
+    def test_admin_can_delete_report_without_deleting_outage(self):
+        class Result:
+            rowcount = 1
+
+        class Connection:
+            def __init__(self):
+                self.executed = []
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_args):
+                return False
+
+            def execute(self, query, parameters):
+                self.executed.append((query, parameters))
+                return Result()
+
+        connection = Connection()
+        previous_secret = powerconnect.app.config["SECRET_KEY"]
+        powerconnect.app.config["SECRET_KEY"] = "test-only-secret"
+        self.addCleanup(powerconnect.app.config.__setitem__, "SECRET_KEY", previous_secret)
+        with self.client.session_transaction() as admin_session:
+            admin_session["admin_authenticated"] = True
+        with patch.object(powerconnect, "ensure_schema"):
+            with patch.object(powerconnect, "get_connection", return_value=connection):
+                response = self.client.delete("/api/admin/reports/42")
+        self.addCleanup(response.close)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json, {"deleted": True})
+        self.assertEqual(
+            connection.executed,
+            [("DELETE FROM resident_reports WHERE id = %s", (42,))],
+        )
+
+    def test_admin_report_delete_requires_a_session(self):
+        with patch.object(powerconnect, "ensure_schema"):
+            response = self.client.delete("/api/admin/reports/42")
+        self.assertEqual(response.status_code, 401)
+
     def test_admin_login_sets_an_authenticated_session(self):
         previous_secret = powerconnect.app.config["SECRET_KEY"]
         powerconnect.app.config["SECRET_KEY"] = "test-only-secret"
