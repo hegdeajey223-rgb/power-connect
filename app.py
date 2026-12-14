@@ -1438,7 +1438,8 @@ def delete_report(report_id: int):
 @app.errorhandler(psycopg.Error)
 def handle_database_error(error):
     logger.exception("Database request failed: %s", error)
-    return jsonify(error="The database request failed. Please try again."), 503
+    detail = str(error).strip() or "Unknown PostgreSQL error"
+    return jsonify(error="The database request failed. Please try again.", detail=detail), 503
 
 
 @app.errorhandler(psycopg.errors.UniqueViolation)
