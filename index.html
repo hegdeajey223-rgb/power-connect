@@ -141,7 +141,7 @@
         <div class="modal-header"><div><p class="eyebrow">COMMUNITY REPORT</p><h2 id="modalTitle">Report a power outage</h2></div><button class="close-button" id="closeModal" aria-label="Close">×</button></div>
         <form id="reportForm">
           <div class="form-grid">
-            <label><span>Your name</span><input name="name" placeholder="Enter your name" required /></label>
+            <label><span>Your name (optional)</span><input name="name" placeholder="Enter your name" /></label>
             <label><span>Registered mobile number</span><input name="mobile" type="tel" placeholder="+country code" required /></label>
           </div>
           <div class="form-grid">
@@ -162,7 +162,7 @@
             <label><span>Photo (optional)</span><input name="photo" type="file" accept="image/*" /></label>
           </div>
           <label><span>Description</span><textarea name="description" rows="3" placeholder="Add useful details"></textarea></label>
-          <p class="privacy-note">For ON/OFF updates, enter a registered House ID or Consumer ID and its registered mobile number. The number is checked but not stored in your report. Name, mobile, description, and photo are discarded; anonymous outage details remain for tracking. SMS is in demo mode.</p>
+          <p class="privacy-note">For ON/OFF updates, enter a registered House ID or Consumer ID and its registered mobile number. The number is checked but not stored in your report. Name, mobile, description, and photo are discarded; anonymous outage details remain for tracking. WhatsApp or SMS alerts to registered households are enabled only when configured by the administrator.</p>
           <button type="submit" class="submit-button">Submit outage report</button>
         </form>
       </div>

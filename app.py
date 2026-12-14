@@ -1,17 +1,22 @@
 import hashlib
 import hmac
+import json
 import logging
 import os
 import re
+import secrets
+import sqlite3
 from datetime import datetime, timedelta, timezone
 from functools import wraps
 from pathlib import Path
 from threading import Lock
 from typing import Any
+from urllib.error import HTTPError, URLError
 from urllib.parse import urlparse
+from urllib.request import Request, urlopen
 
 import psycopg
-from flask import Flask, abort, jsonify, request, send_from_directory, session
+from flask import Flask, abort, after_this_request, jsonify, request, send_from_directory, session
 from psycopg.rows import dict_row
 from werkzeug.middleware.proxy_fix import ProxyFix
 
@@ -25,6 +30,23 @@ ALLOWED_ISSUES = {
 }
 ALLOWED_STATUSES = {"detected", "investigating", "crew_dispatched", "resolved"}
 MAX_PHOTO_BYTES = 3 * 1024 * 1024
+FAST2SMS_ENV_KEYS = (
+    "FAST2SMS_API_KEY",
+    "FAST2SMS_SENDER_ID",
+    "FAST2SMS_ENTITY_ID",
+    "FAST2SMS_OUTAGE_TEMPLATE_ID",
+    "FAST2SMS_OUTAGE_MESSAGE",
+    "FAST2SMS_RESTORATION_TEMPLATE_ID",
+    "FAST2SMS_RESTORATION_MESSAGE",
+)
+WHATSAPP_ENV_KEYS = (
+    "WHATSAPP_ACCESS_TOKEN",
+    "WHATSAPP_PHONE_NUMBER_ID",
+    "WHATSAPP_GRAPH_API_VERSION",
+    "WHATSAPP_OUTAGE_TEMPLATE_NAME",
+    "WHATSAPP_RESTORATION_TEMPLATE_NAME",
+    "WHATSAPP_TEMPLATE_LANGUAGE",
+)
 logger = logging.getLogger(__name__)
 schema_lock = Lock()
 schema_ready = False
@@ -35,7 +57,7 @@ app.config.update(
     MAX_CONTENT_LENGTH=4 * 1024 * 1024,
     SESSION_COOKIE_HTTPONLY=True,
     SESSION_COOKIE_SAMESITE="Lax",
-    SESSION_COOKIE_SECURE=os.environ.get("COOKIE_SECURE", "true").lower() == "true",
+    SESSION_COOKIE_SECURE=os.environ.get("COOKIE_SECURE", "false").lower() == "true",
     PERMANENT_SESSION_LIFETIME=timedelta(hours=8),
 )
 app.wsgi_app = ProxyFix(app.wsgi_app, x_for=1, x_proto=1, x_host=1)
@@ -50,8 +72,142 @@ def database_url() -> str:
     return value
 
 
-def get_connection() -> psycopg.Connection[dict[str, Any]]:
+def local_demo_mode() -> bool:
+    return os.environ.get("POWERCONNECT_LOCAL_DEMO") == "1"
+
+
+def sqlite_row_dict(cursor, row):
+    return {column[0]: row[index] for index, column in enumerate(cursor.description)}
+
+
+def sqlite_date_trunc(unit: str, value: str | None) -> str | None:
+    if value is None:
+        return None
+    if unit == "day":
+        return f"{value[:10]} 00:00:00+00:00"
+    return value
+
+
+class SQLiteConnection:
+    def __init__(self):
+        database_path = Path(
+            os.environ.get("POWERCONNECT_DEMO_DB", BASE_DIR / "powerconnect-demo.db")
+        )
+        self.connection = sqlite3.connect(database_path, timeout=8)
+        self.connection.row_factory = sqlite_row_dict
+        self.connection.execute("PRAGMA foreign_keys = ON")
+        self.connection.create_function(
+            "NOW", 0, lambda: datetime.now(timezone.utc).isoformat()
+        )
+        self.connection.create_function(
+            "GREATEST", -1,
+            lambda *values: None if any(value is None for value in values) else max(values),
+        )
+        self.connection.create_function("date_trunc", 2, sqlite_date_trunc)
+
+    def execute(self, query: str, parameters=()):
+        query = query.replace("::INTEGER", "").replace("%s", "?")
+        values = tuple(
+            value.isoformat() if isinstance(value, datetime) else value
+            for value in (parameters or ())
+        )
+        return self.connection.execute(query, values)
+
+    def executescript(self, script: str) -> None:
+        self.connection.executescript(script)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exception_type, _exception, _traceback):
+        try:
+            if exception_type is None:
+                self.connection.commit()
+            else:
+                self.connection.rollback()
+        finally:
+            self.connection.close()
+        return False
+
+
+def get_connection():
+    if local_demo_mode():
+        return SQLiteConnection()
     return psycopg.connect(database_url(), row_factory=dict_row, connect_timeout=8)
+
+
+SQLITE_SCHEMA = """
+CREATE TABLE IF NOT EXISTS transformers (
+    transformer_id TEXT PRIMARY KEY,
+    area TEXT NOT NULL,
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE TABLE IF NOT EXISTS houses (
+    house_id TEXT PRIMARY KEY,
+    consumer_id TEXT NOT NULL UNIQUE,
+    transformer_id TEXT NOT NULL REFERENCES transformers(transformer_id),
+    line_group TEXT NOT NULL,
+    registered_mobile TEXT NOT NULL,
+    supply_status TEXT NOT NULL DEFAULT 'on'
+        CHECK (supply_status IN ('on', 'off')),
+    failure_at TEXT,
+    updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE TABLE IF NOT EXISTS outages (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    transformer_id TEXT REFERENCES transformers(transformer_id),
+    line_group TEXT,
+    area TEXT NOT NULL,
+    issue_type TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'detected'
+        CHECK (status IN ('detected', 'investigating', 'crew_dispatched', 'resolved')),
+    start_at TEXT NOT NULL,
+    estimated_restore TEXT,
+    affected_houses INTEGER NOT NULL DEFAULT 0 CHECK (affected_houses >= 0),
+    description TEXT NOT NULL DEFAULT '',
+    created_by TEXT NOT NULL DEFAULT 'resident'
+        CHECK (created_by IN ('resident', 'admin', 'device')),
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    resolved_at TEXT
+);
+CREATE TABLE IF NOT EXISTS resident_reports (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    outage_id INTEGER NOT NULL REFERENCES outages(id) ON DELETE CASCADE,
+    reporter_name TEXT,
+    reporter_mobile TEXT,
+    issue_type TEXT NOT NULL,
+    start_at TEXT NOT NULL,
+    affected_houses INTEGER NOT NULL DEFAULT 1 CHECK (affected_houses > 0),
+    description TEXT NOT NULL DEFAULT '',
+    photo_data BLOB,
+    photo_mime TEXT,
+    review_status TEXT NOT NULL DEFAULT 'pending'
+        CHECK (review_status IN ('pending', 'reviewed', 'rejected')),
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE TABLE IF NOT EXISTS outage_confirmations (
+    outage_id INTEGER NOT NULL REFERENCES outages(id) ON DELETE CASCADE,
+    voter_hash TEXT NOT NULL,
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (outage_id, voter_hash)
+);
+CREATE TABLE IF NOT EXISTS notification_events (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    outage_id INTEGER NOT NULL REFERENCES outages(id) ON DELETE CASCADE,
+    house_id TEXT NOT NULL REFERENCES houses(house_id),
+    notification_type TEXT NOT NULL CHECK (notification_type IN ('outage', 'restoration')),
+    channel TEXT NOT NULL DEFAULT 'demo',
+    delivery_status TEXT NOT NULL DEFAULT 'simulated',
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE (outage_id, house_id, notification_type)
+);
+CREATE INDEX IF NOT EXISTS outages_status_created_idx
+    ON outages(status, created_at DESC);
+CREATE INDEX IF NOT EXISTS houses_transformer_line_idx
+    ON houses(transformer_id, line_group, supply_status);
+CREATE INDEX IF NOT EXISTS reports_outage_idx
+    ON resident_reports(outage_id, created_at DESC);
+"""
 
 
 def ensure_schema() -> None:
@@ -62,8 +218,11 @@ def ensure_schema() -> None:
         if schema_ready:
             return
         with get_connection() as connection:
-            connection.execute(
-                """
+            if local_demo_mode():
+                connection.executescript(SQLITE_SCHEMA)
+            else:
+                connection.execute(
+                    """
                 CREATE TABLE IF NOT EXISTS transformers (
                     transformer_id TEXT PRIMARY KEY,
                     area TEXT NOT NULL,
@@ -135,14 +294,14 @@ def ensure_schema() -> None:
                 CREATE INDEX IF NOT EXISTS reports_outage_idx
                     ON resident_reports(outage_id, created_at DESC);
                 """
-            )
-            connection.execute(
-                """
-                ALTER TABLE resident_reports
-                    ALTER COLUMN reporter_name DROP NOT NULL,
-                    ALTER COLUMN reporter_mobile DROP NOT NULL
-                """
-            )
+                )
+                connection.execute(
+                    """
+                    ALTER TABLE resident_reports
+                        ALTER COLUMN reporter_name DROP NOT NULL,
+                        ALTER COLUMN reporter_mobile DROP NOT NULL
+                    """
+                )
             connection.execute(
                 """
                 UPDATE resident_reports
@@ -269,21 +428,242 @@ def count_line_houses(connection, transformer_id: str, line_group: str, status: 
     return row["count"]
 
 
-def record_demo_notifications(connection, outage_id: int, transformer_id: str, line_group: str, kind: str) -> int:
+def fast2sms_configured() -> bool:
+    return all(os.environ.get(key, "").strip() for key in FAST2SMS_ENV_KEYS)
+
+
+def fast2sms_settings_present() -> bool:
+    return any(os.environ.get(key, "").strip() for key in FAST2SMS_ENV_KEYS)
+
+
+def whatsapp_configured() -> bool:
+    if not all(os.environ.get(key, "").strip() for key in WHATSAPP_ENV_KEYS):
+        return False
+    return (
+        re.fullmatch(r"v\d+\.\d+", os.environ["WHATSAPP_GRAPH_API_VERSION"].strip()) is not None
+        and re.fullmatch(r"\d+", os.environ["WHATSAPP_PHONE_NUMBER_ID"].strip()) is not None
+        and re.fullmatch(r"[a-z0-9_]+", os.environ["WHATSAPP_OUTAGE_TEMPLATE_NAME"].strip()) is not None
+        and re.fullmatch(r"[a-z0-9_]+", os.environ["WHATSAPP_RESTORATION_TEMPLATE_NAME"].strip()) is not None
+    )
+
+
+def whatsapp_settings_present() -> bool:
+    return any(os.environ.get(key, "").strip() for key in WHATSAPP_ENV_KEYS)
+
+
+class SmsDeliveryError(RuntimeError):
+    pass
+
+
+class WhatsAppDeliveryError(RuntimeError):
+    pass
+
+
+def send_fast2sms_sms(mobiles: list[str], kind: str, event_ids: list[int]) -> None:
+    config = {
+        "api_key": os.environ.get("FAST2SMS_API_KEY", "").strip(),
+        "sender_id": os.environ.get("FAST2SMS_SENDER_ID", "").strip(),
+        "entity_id": os.environ.get("FAST2SMS_ENTITY_ID", "").strip(),
+        "template_id": os.environ.get(f"FAST2SMS_{kind.upper()}_TEMPLATE_ID", "").strip(),
+        "message": os.environ.get(f"FAST2SMS_{kind.upper()}_MESSAGE", "").strip(),
+    }
+    if not all(config.values()):
+        raise SmsDeliveryError("Fast2SMS DLT settings are incomplete.")
+
+    numbers = []
+    for mobile in mobiles:
+        digits = re.sub(r"\D", "", mobile)
+        if len(digits) == 12 and digits.startswith("91"):
+            digits = digits[2:]
+        if len(digits) != 10:
+            raise SmsDeliveryError("Fast2SMS requires valid Indian mobile numbers.")
+        numbers.append(digits)
+
+    payload = json.dumps({
+        "route": "dlt_manual",
+        "sender_id": config["sender_id"],
+        "entity_id": config["entity_id"],
+        "template_id": config["template_id"],
+        "message": config["message"],
+        "numbers": ",".join(numbers),
+    }).encode("utf-8")
+    duplicate_key = hashlib.sha256(
+        f"{kind}|{','.join(map(str, sorted(event_ids)))}".encode("utf-8")
+    ).hexdigest()
+    request = Request(
+        "https://www.fast2sms.com/dev/bulkV2",
+        data=payload,
+        headers={
+            "Authorization": config["api_key"],
+            "Content-Type": "application/json",
+            "X-F2S-Duplicate-Key": f"powerconnect-{duplicate_key}",
+        },
+        method="POST",
+    )
+    try:
+        with urlopen(request, timeout=10) as response:
+            result = json.loads(response.read(4096))
+    except (HTTPError, URLError, TimeoutError, OSError, UnicodeDecodeError, json.JSONDecodeError) as error:
+        raise SmsDeliveryError("Fast2SMS request failed.") from error
+    if not isinstance(result, dict) or result.get("return") not in (True, "true"):
+        raise SmsDeliveryError("Fast2SMS did not accept the message.")
+
+
+def send_whatsapp_template(mobile: str, kind: str) -> None:
+    if kind not in {"outage", "restoration"}:
+        raise WhatsAppDeliveryError("Unsupported WhatsApp notification type.")
+
+    config = {
+        "access_token": os.environ.get("WHATSAPP_ACCESS_TOKEN", "").strip(),
+        "phone_number_id": os.environ.get("WHATSAPP_PHONE_NUMBER_ID", "").strip(),
+        "api_version": os.environ.get("WHATSAPP_GRAPH_API_VERSION", "").strip(),
+        "template_name": os.environ.get(f"WHATSAPP_{kind.upper()}_TEMPLATE_NAME", "").strip(),
+        "language": os.environ.get("WHATSAPP_TEMPLATE_LANGUAGE", "").strip(),
+    }
+    if not all(config.values()):
+        raise WhatsAppDeliveryError("WhatsApp Cloud API settings are incomplete.")
+    if not re.fullmatch(r"v\d+\.\d+", config["api_version"]):
+        raise WhatsAppDeliveryError("WhatsApp Graph API version is invalid.")
+    if not re.fullmatch(r"\d+", config["phone_number_id"]):
+        raise WhatsAppDeliveryError("WhatsApp phone number ID is invalid.")
+    if not re.fullmatch(r"[a-z0-9_]+", config["template_name"]):
+        raise WhatsAppDeliveryError("WhatsApp template name is invalid.")
+
+    digits = re.sub(r"\D", "", mobile)
+    if len(digits) == 12 and digits.startswith("91"):
+        pass
+    elif len(digits) == 10:
+        digits = "91" + digits
+    else:
+        raise WhatsAppDeliveryError("WhatsApp requires a valid Indian mobile number.")
+
+    payload = json.dumps({
+        "messaging_product": "whatsapp",
+        "recipient_type": "individual",
+        "to": digits,
+        "type": "template",
+        "template": {
+            "name": config["template_name"],
+            "language": {"code": config["language"]},
+        },
+    }).encode("utf-8")
+    request = Request(
+        f"https://graph.facebook.com/{config['api_version']}/{config['phone_number_id']}/messages",
+        data=payload,
+        headers={
+            "Authorization": f"Bearer {config['access_token']}",
+            "Content-Type": "application/json",
+        },
+        method="POST",
+    )
+    try:
+        with urlopen(request, timeout=10) as response:
+            result = json.loads(response.read(4096))
+    except (HTTPError, URLError, TimeoutError, OSError, UnicodeDecodeError, json.JSONDecodeError) as error:
+        raise WhatsAppDeliveryError("WhatsApp Cloud API request failed.") from error
+    messages = result.get("messages") if isinstance(result, dict) else None
+    if not isinstance(messages, list) or not messages or not isinstance(messages[0], dict) or not messages[0].get("id"):
+        raise WhatsAppDeliveryError("WhatsApp Cloud API did not accept the message.")
+
+
+def deliver_notification_events(event_ids: list[int], kind: str) -> dict[str, int]:
+    totals = {"accepted": 0, "failed": 0}
+    if not event_ids:
+        return totals
+
+    if whatsapp_configured():
+        channel = "whatsapp"
+    elif fast2sms_configured():
+        channel = "sms"
+    else:
+        return totals
+
+    event_placeholders = ", ".join("%s" for _ in event_ids)
+    with get_connection() as connection:
+        events = connection.execute(
+            f"""
+            SELECT n.id, h.registered_mobile
+            FROM notification_events n
+            JOIN houses h USING (house_id)
+            WHERE n.id IN ({event_placeholders}) AND n.notification_type = %s
+            """,
+            (*event_ids, kind),
+        ).fetchall()
+
+    valid_events = []
+    event_statuses = {}
+    if channel == "whatsapp":
+        for event in events:
+            try:
+                send_whatsapp_template(event["registered_mobile"], kind)
+            except WhatsAppDeliveryError:
+                event_statuses[event["id"]] = "failed"
+                logger.warning("WhatsApp delivery failed for notification event %s.", event["id"])
+            else:
+                event_statuses[event["id"]] = "accepted"
+    else:
+        for event in events:
+            digits = re.sub(r"\D", "", event["registered_mobile"])
+            if len(digits) == 12 and digits.startswith("91"):
+                digits = digits[2:]
+            if len(digits) != 10:
+                event_statuses[event["id"]] = "failed"
+                logger.warning("Fast2SMS delivery failed for notification event %s.", event["id"])
+            else:
+                valid_events.append(event)
+
+    if channel == "sms" and valid_events:
+        try:
+            send_fast2sms_sms(
+                [event["registered_mobile"] for event in valid_events],
+                kind,
+                [event["id"] for event in valid_events],
+            )
+        except SmsDeliveryError:
+            for event in valid_events:
+                event_statuses[event["id"]] = "failed"
+                logger.warning("Fast2SMS delivery failed for notification event %s.", event["id"])
+        else:
+            for event in valid_events:
+                event_statuses[event["id"]] = "accepted"
+
+    totals["accepted"] = sum(status == "accepted" for status in event_statuses.values())
+    totals["failed"] = sum(status == "failed" for status in event_statuses.values())
+    with get_connection() as connection:
+        for event_id, delivery_status in event_statuses.items():
+            connection.execute(
+                """
+                UPDATE notification_events
+                SET channel = %s, delivery_status = %s
+                WHERE id = %s
+                """,
+                (channel, delivery_status, event_id),
+            )
+    return totals
+
+
+def record_notifications(
+    connection,
+    outage_id: int,
+    transformer_id: str,
+    line_group: str,
+    kind: str,
+    only_off: bool = True,
+) -> list[int]:
     rows = connection.execute(
         """
         INSERT INTO notification_events (outage_id, house_id, notification_type)
         SELECT %s, h.house_id, %s
         FROM houses h
         WHERE h.transformer_id = %s AND h.line_group = %s
-          AND h.supply_status = 'off'
+          AND (NOT %s OR h.supply_status = 'off')
           AND h.registered_mobile <> ''
         ON CONFLICT (outage_id, house_id, notification_type) DO NOTHING
         RETURNING id
         """,
-        (outage_id, kind, transformer_id, line_group),
+        (outage_id, kind, transformer_id, line_group, only_off),
     ).fetchall()
-    return len(rows)
+    return [row["id"] for row in rows]
 
 
 def create_line_outage(
@@ -327,8 +707,83 @@ def create_line_outage(
         "UPDATE outages SET affected_houses = %s WHERE id = %s",
         (affected, outage_id),
     )
-    record_demo_notifications(connection, outage_id, transformer_id, line_group, "outage")
-    return outage_id
+    notification_ids = record_notifications(connection, outage_id, transformer_id, line_group, "outage")
+    return outage_id, notification_ids
+
+
+def restore_line_house(connection, house_id: str, transformer_id: str, line_group: str) -> tuple[list[int], int]:
+    connection.execute(
+        """
+        UPDATE houses SET supply_status = 'on', failure_at = NULL, updated_at = NOW()
+        WHERE house_id = %s
+        """,
+        (house_id,),
+    )
+    outage = connection.execute(
+        """
+        SELECT id FROM outages
+        WHERE transformer_id = %s AND line_group = %s AND status <> 'resolved'
+        ORDER BY created_at DESC LIMIT 1
+        """,
+        (transformer_id, line_group),
+    ).fetchone()
+    if not outage:
+        return [], 0
+
+    remaining = count_line_houses(connection, transformer_id, line_group, "off")
+    connection.execute(
+        "UPDATE outages SET affected_houses = %s WHERE id = %s",
+        (remaining, outage["id"]),
+    )
+    if remaining:
+        inserted_notifications = connection.execute(
+            """
+            INSERT INTO notification_events (outage_id, house_id, notification_type)
+            SELECT %s, %s, 'restoration'
+            WHERE EXISTS (
+                SELECT 1 FROM notification_events
+                WHERE outage_id = %s AND house_id = %s
+                  AND notification_type = 'outage'
+            )
+            ON CONFLICT (outage_id, house_id, notification_type) DO NOTHING
+            RETURNING id
+            """,
+            (outage["id"], house_id, outage["id"], house_id),
+        ).fetchall()
+    else:
+        inserted_notifications = connection.execute(
+            """
+            INSERT INTO notification_events (outage_id, house_id, notification_type)
+            SELECT outage_id, house_id, 'restoration'
+            FROM notification_events
+            WHERE outage_id = %s AND notification_type = 'outage'
+            ON CONFLICT (outage_id, house_id, notification_type) DO NOTHING
+            RETURNING id
+            """,
+            (outage["id"],),
+        ).fetchall()
+        connection.execute(
+            """
+            UPDATE houses SET supply_status = 'on', failure_at = NULL, updated_at = NOW()
+            WHERE transformer_id = %s AND line_group = %s
+            """,
+            (transformer_id, line_group),
+        )
+        connection.execute(
+            "UPDATE outages SET status = 'resolved', resolved_at = NOW() WHERE id = %s",
+            (outage["id"],),
+        )
+    return [row["id"] for row in inserted_notifications], remaining
+
+
+def schedule_notification_delivery(event_ids: list[int], kind: str) -> None:
+    if not event_ids:
+        return
+
+    @after_this_request
+    def deliver_after_commit(response):
+        deliver_notification_events(event_ids, kind)
+        return response
 
 
 def dashboard_data(connection):
@@ -437,7 +892,7 @@ def public_options():
 @app.post("/api/reports")
 def submit_report():
     try:
-        text_value(request.form, "name", 100)
+        text_value(request.form, "name", 100, required=False)
         mobile = parse_mobile(request.form.get("mobile"))
         supply_status = request.form.get("supply_status", "off").lower()
         if supply_status not in {"on", "off"}:
@@ -476,6 +931,7 @@ def submit_report():
         return jsonify(error=str(error)), 400
 
     with get_connection() as connection:
+        restoration_notification_ids = []
         if house_identifier:
             house = connection.execute(
                 """
@@ -502,59 +958,10 @@ def submit_report():
             area = house["area"]
 
             if supply_status == "on":
-                connection.execute(
-                    """
-                    UPDATE houses SET supply_status = 'on', failure_at = NULL, updated_at = NOW()
-                    WHERE house_id = %s
-                    """,
-                    (house["house_id"],),
+                restoration_notification_ids, _remaining = restore_line_house(
+                    connection, house["house_id"], transformer_id, line_group
                 )
-                outage = connection.execute(
-                    """
-                    SELECT id FROM outages
-                    WHERE transformer_id = %s AND line_group = %s AND status <> 'resolved'
-                    ORDER BY created_at DESC LIMIT 1
-                    """,
-                    (transformer_id, line_group),
-                ).fetchone()
-                if outage:
-                    remaining = count_line_houses(connection, transformer_id, line_group, "off")
-                    connection.execute(
-                        "UPDATE outages SET affected_houses = %s WHERE id = %s",
-                        (remaining, outage["id"]),
-                    )
-                    if remaining:
-                        connection.execute(
-                            """
-                            INSERT INTO notification_events (outage_id, house_id, notification_type)
-                            SELECT %s, %s, 'restoration'
-                            WHERE EXISTS (
-                                SELECT 1 FROM notification_events
-                                WHERE outage_id = %s AND house_id = %s
-                                  AND notification_type = 'outage'
-                            )
-                            ON CONFLICT (outage_id, house_id, notification_type) DO NOTHING
-                            """,
-                            (outage["id"], house["house_id"], outage["id"], house["house_id"]),
-                        )
-                    else:
-                        connection.execute(
-                            """
-                            INSERT INTO notification_events (outage_id, house_id, notification_type)
-                            SELECT outage_id, house_id, 'restoration'
-                            FROM notification_events
-                            WHERE outage_id = %s AND notification_type = 'outage'
-                            ON CONFLICT (outage_id, house_id, notification_type) DO NOTHING
-                            """,
-                            (outage["id"],),
-                        )
-                        connection.execute(
-                            """
-                            UPDATE outages SET status = 'resolved', resolved_at = NOW()
-                            WHERE id = %s
-                            """,
-                            (outage["id"],),
-                        )
+                schedule_notification_delivery(restoration_notification_ids, "restoration")
                 return jsonify(message="Power status updated.", supply_status="on")
 
             connection.execute(
@@ -564,7 +971,7 @@ def submit_report():
                 """,
                 (start_at, house["house_id"]),
             )
-            create_line_outage(
+            _outage_id, notification_ids = create_line_outage(
                 connection,
                 transformer_id,
                 line_group,
@@ -572,6 +979,7 @@ def submit_report():
                 start_at,
                 issue_type or "Complete outage",
             )
+            schedule_notification_delivery(notification_ids, "outage")
 
         if transformer_id:
             known = connection.execute(
@@ -624,6 +1032,12 @@ def submit_report():
                  start_at, affected_houses),
             ).fetchone()
             outage_id = row["id"]
+
+        if not house_identifier and transformer_id:
+            notification_ids = record_notifications(
+                connection, outage_id, transformer_id, line_group, "outage", only_off=False
+            )
+            schedule_notification_delivery(notification_ids, "outage")
 
         report = connection.execute(
             """
@@ -699,20 +1113,26 @@ def device_status():
             return jsonify(error="House ID is not registered."), 404
         if (house["transformer_id"], house["line_group"]) != (transformer_id, line_group):
             return jsonify(error="Transformer or line group does not match the registered house."), 400
-        connection.execute(
-            """
-            UPDATE houses
-            SET supply_status = %s, failure_at = %s, updated_at = NOW()
-            WHERE house_id = %s
-            """,
-            (status, failure_at, house_id),
-        )
         if status == "off":
-            outage_id = create_line_outage(
+            connection.execute(
+                """
+                UPDATE houses
+                SET supply_status = %s, failure_at = %s, updated_at = NOW()
+                WHERE house_id = %s
+                """,
+                (status, failure_at, house_id),
+            )
+            outage_id, notification_ids = create_line_outage(
                 connection, transformer_id, line_group, "device", failure_at
             )
             affected = count_line_houses(connection, transformer_id, line_group, "off")
+            schedule_notification_delivery(notification_ids, "outage")
             return jsonify(status="recorded", outage_id=outage_id, affected_houses=affected)
+        restoration_notification_ids, remaining = restore_line_house(
+            connection, house_id, transformer_id, line_group
+        )
+        schedule_notification_delivery(restoration_notification_ids, "restoration")
+        return jsonify(status="recorded", remaining_houses_off=remaining)
     return jsonify(status="recorded")
 
 
@@ -780,8 +1200,17 @@ def admin_overview():
             FROM notification_events n ORDER BY n.created_at DESC LIMIT 100
             """
         ).fetchall()
-        return jsonify(transformers=transformers, houses=houses, outages=outages,
-                       reports=reports, notifications=notifications)
+        return jsonify(
+            transformers=transformers,
+            houses=houses,
+            outages=outages,
+            reports=reports,
+            notifications=notifications,
+            whatsapp_configured=whatsapp_configured(),
+            whatsapp_settings_present=whatsapp_settings_present(),
+            sms_configured=fast2sms_configured(),
+            sms_settings_present=fast2sms_settings_present(),
+        )
 
 
 @app.post("/api/admin/transformers")
@@ -845,21 +1274,27 @@ def update_house_status(house_id: str):
         if not house:
             return jsonify(error="House was not found."), 404
         failure_at = datetime.now(timezone.utc) if status == "off" else None
-        connection.execute(
-            """
-            UPDATE houses SET supply_status = %s, failure_at = %s, updated_at = NOW()
-            WHERE house_id = %s
-            """,
-            (status, failure_at, house_id),
-        )
         if status == "off":
-            outage_id = create_line_outage(
+            connection.execute(
+                """
+                UPDATE houses SET supply_status = %s, failure_at = %s, updated_at = NOW()
+                WHERE house_id = %s
+                """,
+                (status, failure_at, house_id),
+            )
+            outage_id, notification_ids = create_line_outage(
                 connection, house["transformer_id"], house["line_group"], "admin", failure_at
             )
             affected = count_line_houses(
                 connection, house["transformer_id"], house["line_group"], "off"
             )
+            schedule_notification_delivery(notification_ids, "outage")
             return jsonify(updated=True, outage_id=outage_id, affected_houses=affected)
+        restoration_notification_ids, remaining = restore_line_house(
+            connection, house_id, house["transformer_id"], house["line_group"]
+        )
+        schedule_notification_delivery(restoration_notification_ids, "restoration")
+        return jsonify(updated=True, remaining_houses_off=remaining)
     return jsonify(updated=True)
 
 
@@ -924,9 +1359,9 @@ def resolve_outage(outage_id: int):
             return jsonify(error="Outage was not found."), 404
         if outage["status"] == "resolved":
             return jsonify(resolved=True, notifications=0)
-        notified_houses = 0
+        notification_ids = []
         if outage["transformer_id"] and outage["line_group"]:
-            notified_houses = connection.execute(
+            inserted_notifications = connection.execute(
                 """
                 INSERT INTO notification_events (outage_id, house_id, notification_type)
                 SELECT n.outage_id, n.house_id, 'restoration'
@@ -936,7 +1371,8 @@ def resolve_outage(outage_id: int):
                 RETURNING id
                 """,
                 (outage_id,),
-            ).rowcount
+            ).fetchall()
+            notification_ids = [row["id"] for row in inserted_notifications]
             connection.execute(
                 """
                 UPDATE houses SET supply_status = 'on', failure_at = NULL, updated_at = NOW()
@@ -948,7 +1384,13 @@ def resolve_outage(outage_id: int):
             "UPDATE outages SET status = 'resolved', resolved_at = NOW() WHERE id = %s",
             (outage_id,),
         )
-    return jsonify(resolved=True, notifications=notified_houses)
+        if outage["transformer_id"] and outage["line_group"]:
+            connection.execute(
+                "UPDATE outages SET affected_houses = 0 WHERE id = %s",
+                (outage_id,),
+            )
+    schedule_notification_delivery(notification_ids, "restoration")
+    return jsonify(resolved=True, notifications=len(notification_ids))
 
 
 @app.patch("/api/admin/reports/<int:report_id>")
@@ -999,6 +1441,22 @@ def handle_missing_parent(_error):
     return jsonify(error="The selected transformer does not exist."), 400
 
 
+@app.errorhandler(sqlite3.IntegrityError)
+def handle_sqlite_integrity_error(error):
+    message = str(error).lower()
+    if "unique constraint failed" in message:
+        return jsonify(error="A record with that ID or consumer ID already exists."), 409
+    if "foreign key constraint failed" in message:
+        return jsonify(error="The selected transformer or house does not exist."), 400
+    return jsonify(error="The local demo database rejected this record."), 400
+
+
+@app.errorhandler(sqlite3.Error)
+def handle_sqlite_error(error):
+    logger.exception("Local demo database request failed: %s", error)
+    return jsonify(error="The local demo database request failed. Please try again."), 503
+
+
 @app.errorhandler(413)
 def upload_too_large(_error):
     return jsonify(error="Upload is too large. Photos must be 3 MB or smaller."), 413
@@ -1017,6 +1475,18 @@ def handle_server_error(error):
 
 
 if __name__ == "__main__":
-    if not app.config["SECRET_KEY"]:
+    if not os.environ.get("DATABASE_URL", "").strip():
+        os.environ["POWERCONNECT_LOCAL_DEMO"] = "1"
+        if not app.config["SECRET_KEY"]:
+            app.config["SECRET_KEY"] = secrets.token_urlsafe(32)
+        if not os.environ.get("ADMIN_USERNAME"):
+            os.environ["ADMIN_USERNAME"] = "demo"
+        if not os.environ.get("ADMIN_PASSWORD"):
+            os.environ["ADMIN_PASSWORD"] = secrets.token_urlsafe(12)
+            print(
+                "Local demo admin credentials: "
+                f"{os.environ['ADMIN_USERNAME']} / {os.environ['ADMIN_PASSWORD']}"
+            )
+    elif not app.config["SECRET_KEY"]:
         raise SystemExit("Set SECRET_KEY before starting the app.")
     app.run(host="127.0.0.1", port=int(os.environ.get("PORT", "5000")), debug=False)

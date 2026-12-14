@@ -3,3 +3,5 @@ __pycache__/
 *.py[cod]
 .env
 .pytest_cache/
+powerconnect-demo.db
+powerconnect-demo.db-journal

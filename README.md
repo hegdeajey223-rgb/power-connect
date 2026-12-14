@@ -2,8 +2,9 @@
 
 PowerConnect is a learning-project prototype for transformer-based outage
 tracking. It includes a public community dashboard, a protected admin portal,
-and PostgreSQL-backed records. It is not connected to a utility grid or a real
-SMS provider.
+and PostgreSQL-backed records. It is not connected to a utility grid. Optional
+WhatsApp template alerts can be delivered through Meta's WhatsApp Cloud API;
+Fast2SMS DLT alerts remain available as a fallback.
 
 ## What it does
 
@@ -16,9 +17,10 @@ SMS provider.
   intentionally labelled schematic because reports do not collect coordinates.
 - Admins can add transformers and houses, record ON/OFF status, review reports,
   update outage status and restoration estimates, and resolve outages.
-- Turning a registered house OFF detects or updates its transformer/line outage.
-  Demo notification events are recorded only for houses on that line marked OFF.
-- Resolving a transformer/line outage records simulated restoration notices for
+- An outage report with a selected transformer and line notifies registered
+  homes on that line. House/device OFF updates notify homes marked OFF on that
+  line.
+- Resolving a transformer/line outage records restoration notices for
   the houses that received its outage notice and marks the line's houses ON.
 - An optional device endpoint accepts authenticated ON/OFF updates from a
   prototype sensor or simulator.
@@ -28,14 +30,15 @@ while the report is submitted but are not stored. Any such details retained
 from earlier submissions are cleared when the updated app next connects to the
 database. The anonymous report keeps only outage-relevant fields such as area,
 issue type, time, and affected-house estimate. Registered household mobile
-numbers remain in the database for the simulated targeted-notification
-workflow.
+numbers remain in the database for the targeted-notification workflow.
 
 ## Run locally
 
-You need Python 3.11+ and a PostgreSQL database. Install dependencies in a
-virtual environment, then set the environment variables shown in `.env.example`
-in your shell. The app does not load `.env` automatically.
+You need Python 3.11+. Running `python app.py` without `DATABASE_URL` starts a
+local demo backed by SQLite in `powerconnect-demo.db`. The database is persistent
+and git-ignored; notifications remain simulated unless WhatsApp or Fast2SMS is
+configured. The app prints a generated local admin password at startup if one
+is not configured.
 
 PowerShell example:
 
@@ -43,18 +46,14 @@ PowerShell example:
 py -m venv .venv
 .\.venv\Scripts\Activate.ps1
 pip install -r requirements.txt
-$env:DATABASE_URL = "postgresql://powerconnect:password@localhost:5432/powerconnect"
-$env:SECRET_KEY = "use-a-long-random-value"
-$env:ADMIN_USERNAME = "admin"
-$env:ADMIN_PASSWORD = "use-a-unique-long-password"
-$env:DEVICE_API_KEY = "use-a-different-random-value"
-$env:COOKIE_SECURE = "false"
 python app.py
 ```
 
 Open `http://127.0.0.1:5000` for the public dashboard and
 `http://127.0.0.1:5000/admin` for the admin portal. The schema is created on
-first request. Keep all secrets out of Git.
+first request. To use PostgreSQL locally instead, set `DATABASE_URL`,
+`SECRET_KEY`, `ADMIN_USERNAME`, and `ADMIN_PASSWORD` before starting the app.
+Keep all secrets out of Git.
 
 ## Deploy on Render
 
@@ -73,13 +72,56 @@ databases expire after 30 days. Upgrade the database before relying on it for
 long-term records. Uploaded images are stored in PostgreSQL, not the web
 service's temporary filesystem.
 
-## SMS and device mode
+## WhatsApp, SMS, and device notifications
 
-The current notification log is **simulation only**: it does not send SMS.
-Only houses marked OFF on the matching transformer and line group receive
-simulated outage notices. Real delivery requires selecting an SMS provider,
-adding its credentials as private Render environment variables, and testing
-consent, sender identity, delivery failures, and costs.
+When any WhatsApp setting is present, PowerConnect uses WhatsApp Cloud API for
+notifications; otherwise it uses Fast2SMS when configured. With neither
+provider configured, events are simulated and no messages are sent.
+
+To enable WhatsApp, set up a Meta WhatsApp Business account and Cloud API app.
+Create and get approval for separate outage and restoration message templates,
+then set these environment variables privately on the host (never commit
+access tokens):
+
+- `WHATSAPP_ACCESS_TOKEN`
+- `WHATSAPP_PHONE_NUMBER_ID`
+- `WHATSAPP_GRAPH_API_VERSION` (Meta's currently supported Graph API version, in `vN.N` format)
+- `WHATSAPP_OUTAGE_TEMPLATE_NAME`
+- `WHATSAPP_RESTORATION_TEMPLATE_NAME`
+- `WHATSAPP_TEMPLATE_LANGUAGE` (for example, `en`)
+
+Templates must be approved in WhatsApp Manager and must not require body
+parameters. The app sends one approved template per registered recipient.
+Recipients must have opted in to WhatsApp alerts. An `accepted` event means
+Meta accepted the API request; it does not confirm delivery or reading, and
+Meta's messaging limits and charges may apply.
+
+For SMS fallback, create a Fast2SMS account, complete the required DLT
+registration, and set these environment variables privately on the host (never
+commit API keys):
+
+- `FAST2SMS_API_KEY`
+- `FAST2SMS_SENDER_ID` and `FAST2SMS_ENTITY_ID`
+- `FAST2SMS_OUTAGE_TEMPLATE_ID` and `FAST2SMS_OUTAGE_MESSAGE`
+- `FAST2SMS_RESTORATION_TEMPLATE_ID` and `FAST2SMS_RESTORATION_MESSAGE`
+
+The sender ID, entity ID, template IDs, and message text must match your
+Fast2SMS/Telecom DLT-approved records. The messages below are examples only;
+use the exact text approved for your templates:
+
+```text
+PowerConnect alert: an outage has been reported in your area.
+PowerConnect update: power has been restored in your area.
+```
+
+Outage reports with a selected transformer/line alert all registered houses on
+that line. House/device OFF updates alert the registered houses marked OFF.
+Restoration alerts go to the recipients who received the outage alert. Both
+integrations require Indian mobile numbers (ten digits, optionally prefixed
+with `+91`). The admin notification log shows the selected channel and whether
+the provider accepted or rejected the request. Provider acceptance is not
+confirmation of handset delivery. Fast2SMS API/message costs may apply.
+Obtain recipients' consent before enabling alerts.
 
 `POST /api/device/status` accepts JSON fields `transformer_id`, `house_id`,
 `line_group`, `supply_status` (`on` or `off`), and optional `failure_at`.

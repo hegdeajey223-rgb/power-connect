@@ -58,6 +58,16 @@ function makeOptions(transformers, selected = "") {
 }
 
 function renderOverview(data) {
+  const notificationStatus = document.getElementById("notificationStatus");
+  notificationStatus.textContent = data.whatsapp_settings_present
+    ? data.whatsapp_configured
+      ? "WhatsApp Cloud API settings present — template messages will be attempted"
+      : "WhatsApp settings incomplete — check the Cloud API configuration"
+    : data.sms_settings_present
+      ? data.sms_configured
+        ? "Fast2SMS settings present — SMS requests will be attempted"
+        : "Fast2SMS settings incomplete — check the DLT configuration"
+      : "Notifications are in demo mode — configure WhatsApp or Fast2SMS";
   document.getElementById("transformerCount").textContent = data.transformers.length;
   document.getElementById("houseCount").textContent = data.houses.length;
   document.getElementById("outageCount").textContent = data.outages.filter((item) => item.status !== "resolved").length;
@@ -122,7 +132,7 @@ function renderOverview(data) {
   const notificationTable = document.getElementById("notificationTable");
   notificationTable.innerHTML = data.notifications.length
     ? data.notifications.map((event) => `<tr><td>${event.notification_type === "outage" ? "Outage detected" : "Restoration"}</td><td>#${event.outage_id}</td><td>${escapeHtml(event.house_id)}</td><td>${escapeHtml(event.channel)}</td><td>${escapeHtml(event.delivery_status)}</td><td>${formatTime(event.created_at)}</td></tr>`).join("")
-    : '<tr><td colspan="6" class="empty-state">No simulated notification events yet.</td></tr>';
+    : '<tr><td colspan="6" class="empty-state">No notification events yet.</td></tr>';
 }
 
 async function loadOverview() {
@@ -158,10 +168,11 @@ logoutButton.addEventListener("click", async () => {
 
 document.getElementById("transformerForm").addEventListener("submit", async (event) => {
   event.preventDefault();
-  const fields = Object.fromEntries(new FormData(event.currentTarget));
+  const form = event.currentTarget;
+  const fields = Object.fromEntries(new FormData(form));
   try {
     await requestApi("/api/admin/transformers", { method: "POST", body: JSON.stringify(fields) });
-    event.currentTarget.reset();
+    form.reset();
     await loadOverview();
     showToast("Transformer added.");
   } catch (error) {
@@ -171,10 +182,11 @@ document.getElementById("transformerForm").addEventListener("submit", async (eve
 
 document.getElementById("houseForm").addEventListener("submit", async (event) => {
   event.preventDefault();
-  const fields = Object.fromEntries(new FormData(event.currentTarget));
+  const form = event.currentTarget;
+  const fields = Object.fromEntries(new FormData(form));
   try {
     await requestApi("/api/admin/houses", { method: "POST", body: JSON.stringify(fields) });
-    event.currentTarget.reset();
+    form.reset();
     await loadOverview();
     showToast("House registered.");
   } catch (error) {
@@ -229,7 +241,7 @@ document.addEventListener("click", async (event) => {
         body: "{}",
       });
       await loadOverview();
-      showToast(`Resolved. ${result.notifications} demo restoration notice(s) logged.`);
+      showToast(`Resolved. ${result.notifications} restoration notification event(s) recorded.`);
     }
     if (target.dataset.review) {
       await requestApi(`/api/admin/reports/${target.dataset.review}`, {

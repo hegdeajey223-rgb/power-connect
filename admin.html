@@ -39,7 +39,7 @@
       <section class="admin-content hidden" id="adminContent">
         <div class="admin-heading">
           <div><p class="eyebrow">OPERATIONS</p><h1>Outage management</h1><p>Manage your service records and keep the community informed.</p></div>
-          <div class="demo-banner"><span></span> SMS in demo mode — no text messages are sent</div>
+          <div class="demo-banner"><span></span><span id="notificationStatus">Notifications are in demo mode — no messages are sent</span></div>
         </div>
 
         <div class="admin-stats">
@@ -91,7 +91,7 @@
         </section>
 
         <section class="admin-section panel">
-          <div class="panel-header"><div><p class="eyebrow">NOTIFICATION DEMO</p><h2>Targeted SMS event log</h2><p class="section-hint">Events are simulated and do not deliver actual SMS.</p></div></div>
+          <div class="panel-header"><div><p class="eyebrow">NOTIFICATIONS</p><h2>Targeted notification event log</h2><p class="section-hint">WhatsApp Cloud API and Fast2SMS requests are recorded here. Without provider configuration, events remain simulated.</p></div></div>
           <div class="admin-table-wrap">
             <table><thead><tr><th>Event</th><th>Outage</th><th>House ID</th><th>Channel</th><th>Result</th><th>Time</th></tr></thead><tbody id="notificationTable"></tbody></table>
           </div>
