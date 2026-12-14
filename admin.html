@@ -1,0 +1,104 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="theme-color" content="#07111f" />
+    <title>PowerConnect | Admin Portal</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Manrope:wght@600;700;800&display=swap" rel="stylesheet" />
+    <link rel="stylesheet" href="/styles.css" />
+  </head>
+  <body class="admin-body">
+    <main class="admin-shell">
+      <header class="admin-topbar">
+        <a class="brand admin-brand" href="/">
+          <span class="brand-mark" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M13.2 2 5.8 13h5.4l-.4 9 7.4-11h-5.4l.4-9Z"/></svg></span>
+          <span>Power<span>Connect</span></span>
+        </a>
+        <div class="admin-top-actions">
+          <a class="public-link" href="/">Public dashboard ↗</a>
+          <button class="filter-button hidden" id="logoutButton">Sign out</button>
+        </div>
+      </header>
+
+      <section class="admin-login panel" id="loginPanel">
+        <p class="eyebrow">AUTHORIZED ACCESS</p>
+        <h1>Admin portal</h1>
+        <p class="login-hint">Sign in to manage transformer, house, and outage records.</p>
+        <form id="loginForm">
+          <label><span>Username</span><input name="username" autocomplete="username" required /></label>
+          <label><span>Password</span><input name="password" type="password" autocomplete="current-password" required /></label>
+          <p class="form-error" id="loginError" role="alert"></p>
+          <button class="submit-button" type="submit">Sign in</button>
+        </form>
+        <p class="login-footnote">Credentials are configured by the project administrator on the hosting service.</p>
+      </section>
+
+      <section class="admin-content hidden" id="adminContent">
+        <div class="admin-heading">
+          <div><p class="eyebrow">OPERATIONS</p><h1>Outage management</h1><p>Manage your service records and keep the community informed.</p></div>
+          <div class="demo-banner"><span></span> SMS in demo mode — no text messages are sent</div>
+        </div>
+
+        <div class="admin-stats">
+          <article class="metric-card"><p>Transformers</p><h3 id="transformerCount">0</h3></article>
+          <article class="metric-card"><p>Registered homes</p><h3 id="houseCount">0</h3></article>
+          <article class="metric-card"><p>Active incidents</p><h3 id="outageCount">0</h3></article>
+          <article class="metric-card"><p>Pending reports</p><h3 id="reportCount">0</h3></article>
+        </div>
+
+        <section class="admin-section panel">
+          <div class="panel-header"><div><p class="eyebrow">SERVICE NETWORK</p><h2>Transformers & houses</h2></div></div>
+          <div class="admin-forms">
+            <form class="admin-form" id="transformerForm">
+              <h3>Add transformer</h3>
+              <label><span>Transformer ID</span><input name="transformer_id" placeholder="e.g. TR-001" required /></label>
+              <label><span>Area / locality</span><input name="area" placeholder="e.g. North Ridge" required /></label>
+              <button class="small-submit" type="submit">Add transformer</button>
+            </form>
+            <form class="admin-form" id="houseForm">
+              <h3>Register a house</h3>
+              <label><span>House ID</span><input name="house_id" required /></label>
+              <label><span>Consumer ID</span><input name="consumer_id" required /></label>
+              <label><span>Transformer</span><select name="transformer_id" id="houseTransformer" required><option value="">Add a transformer first</option></select></label>
+              <label><span>Line / connection group</span><input name="line_group" placeholder="e.g. LINE-A" required /></label>
+              <label><span>Registered mobile (private)</span><input name="mobile" type="tel" placeholder="+country code" required /></label>
+              <button class="small-submit" type="submit">Register house</button>
+            </form>
+          </div>
+          <div class="admin-table-wrap">
+            <table><thead><tr><th>Transformer</th><th>Area</th><th>Homes</th></tr></thead><tbody id="transformerTable"></tbody></table>
+          </div>
+          <div class="admin-table-wrap">
+            <table><thead><tr><th>House / Consumer</th><th>Transformer · Line</th><th>Power status</th><th>Registered mobile</th><th></th></tr></thead><tbody id="houseTable"></tbody></table>
+          </div>
+        </section>
+
+        <section class="admin-section panel">
+          <div class="panel-header"><div><p class="eyebrow">INCIDENT CONTROL</p><h2>Outages & restoration</h2></div><button class="filter-button" id="refreshButton">Refresh</button></div>
+          <div class="admin-table-wrap">
+            <table><thead><tr><th>Area / line</th><th>State</th><th>Affected homes</th><th>Reports · confirmations</th><th>Est. restore</th><th>Admin actions</th></tr></thead><tbody id="outageAdminTable"></tbody></table>
+          </div>
+        </section>
+
+        <section class="admin-section panel">
+          <div class="panel-header"><div><p class="eyebrow">COMMUNITY INPUT</p><h2>Resident reports</h2><p class="section-hint">Private contact details are visible only in this protected portal.</p></div></div>
+          <div class="admin-table-wrap">
+            <table><thead><tr><th>Report</th><th>Reporter contact</th><th>Outage details</th><th>Photo</th><th>Review</th></tr></thead><tbody id="reportAdminTable"></tbody></table>
+          </div>
+        </section>
+
+        <section class="admin-section panel">
+          <div class="panel-header"><div><p class="eyebrow">NOTIFICATION DEMO</p><h2>Targeted SMS event log</h2><p class="section-hint">Events are simulated and do not deliver actual SMS.</p></div></div>
+          <div class="admin-table-wrap">
+            <table><thead><tr><th>Event</th><th>Outage</th><th>House ID</th><th>Channel</th><th>Result</th><th>Time</th></tr></thead><tbody id="notificationTable"></tbody></table>
+          </div>
+        </section>
+      </section>
+      <div class="admin-toast" id="adminToast" role="status"></div>
+    </main>
+    <script src="/admin.js" defer></script>
+  </body>
+</html>

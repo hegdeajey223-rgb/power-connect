@@ -1,0 +1,171 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="theme-color" content="#07111f" />
+    <title>PowerConnect | Live Outage Tracker</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Manrope:wght@600;700;800&display=swap" rel="stylesheet" />
+    <link rel="stylesheet" href="styles.css" />
+  </head>
+  <body>
+    <aside class="sidebar" id="sidebar">
+      <div class="brand">
+        <div class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 24 24"><path d="M13.2 2 5.8 13h5.4l-.4 9 7.4-11h-5.4l.4-9Z"/></svg>
+        </div>
+        <span>Power<span>Connect</span></span>
+      </div>
+
+      <nav class="nav-list" aria-label="Primary navigation">
+        <button class="nav-item active" data-view="dashboard">
+          <svg viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="2"/><rect x="14" y="3" width="7" height="7" rx="2"/><rect x="3" y="14" width="7" height="7" rx="2"/><rect x="14" y="14" width="7" height="7" rx="2"/></svg>
+          <span>Dashboard</span>
+        </button>
+        <button class="nav-item" data-view="map">
+          <svg viewBox="0 0 24 24"><path d="M9 18 3 21V6l6-3 6 3 6-3v15l-6 3-6-3Z"/><path d="M9 3v15M15 6v15"/></svg>
+          <span>Outage Map</span>
+        </button>
+        <button class="nav-item" data-view="reports">
+          <svg viewBox="0 0 24 24"><path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/></svg>
+          <span>Reports</span>
+        </button>
+        <button class="nav-item" data-view="notifications">
+          <svg viewBox="0 0 24 24"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9ZM10 21h4"/></svg>
+          <span>Recent activity</span>
+        </button>
+      </nav>
+
+      <div class="sidebar-footer">
+        <button class="nav-item" id="helpButton">
+          <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M9.7 9a2.3 2.3 0 1 1 3.5 2c-.8.5-1.2 1-1.2 2M12 17h.01"/></svg>
+          <span>Help & Support</span>
+        </button>
+        <a class="admin-link" href="/admin">Admin portal <span>↗</span></a>
+      </div>
+    </aside>
+
+    <main class="main">
+      <header class="topbar">
+        <button class="menu-button" id="menuButton" aria-label="Toggle menu">
+          <svg viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h16"/></svg>
+        </button>
+        <div class="page-title">
+          <p>Community service area</p>
+          <h1>Outage Dashboard</h1>
+        </div>
+        <div class="top-actions">
+          <button class="report-button" id="reportButton"><span>+</span> Report an outage</button>
+        </div>
+      </header>
+
+      <section class="content">
+        <div class="status-strip">
+          <div class="status-icon">
+            <svg viewBox="0 0 24 24"><path d="M13.2 2 5.8 13h5.4l-.4 9 7.4-11h-5.4l.4-9Z"/></svg>
+          </div>
+          <div class="status-copy">
+            <span class="eyebrow">CURRENT STATUS</span>
+            <h2 id="statusTitle">Loading outage status…</h2>
+            <p id="statusDescription">Checking the latest community reports</p>
+          </div>
+          <div class="status-badge" id="statusBadge"><span></span> Loading</div>
+        </div>
+
+        <div class="metrics-grid">
+          <article class="metric-card">
+            <div class="metric-head"><div class="metric-icon amber"><svg viewBox="0 0 24 24"><path d="M12 22a10 10 0 1 0 0-20 10 10 0 0 0 0 20Z"/><path d="M12 6v6l4 2"/></svg></div><span class="trend neutral">Live</span></div>
+            <p>Active outages</p><h3 id="activeOutages">—</h3>
+          </article>
+          <article class="metric-card">
+            <div class="metric-head"><div class="metric-icon blue"><svg viewBox="0 0 24 24"><path d="M3 21h18M5 21V8l7-5 7 5v13M9 21v-7h6v7"/></svg></div></div>
+            <p>Homes affected</p><h3 id="homesAffected">—</h3>
+          </article>
+          <article class="metric-card">
+            <div class="metric-head"><div class="metric-icon green"><svg viewBox="0 0 24 24"><path d="M20 11a8 8 0 1 0-3 6.2"/><path d="m20 7-8 8-4-4"/></svg></div></div>
+            <p>Resolved today</p><h3 id="resolvedToday">—</h3>
+          </article>
+          <article class="metric-card">
+            <div class="metric-head"><div class="metric-icon purple"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg></div></div>
+            <p>Registered homes</p><h3 id="registeredHomes">—</h3>
+          </article>
+        </div>
+
+        <div class="dashboard-grid">
+          <section class="panel map-panel">
+            <div class="panel-header">
+              <div><p class="eyebrow">SERVICE AREA</p><h2>Live outage map</h2></div>
+              <span class="map-note">Schematic view · not an exact address map</span>
+            </div>
+            <div class="map" id="map">
+              <div class="map-grid"></div>
+              <svg class="roads" viewBox="0 0 700 420" preserveAspectRatio="none" aria-hidden="true">
+                <path d="M-20 300 C120 280 155 180 280 210 S480 280 720 130"/>
+                <path d="M90-20 C130 90 240 115 290 210 S365 380 420 440"/>
+                <path d="M430-20 C410 90 500 130 570 180 S610 300 700 330"/>
+                <path d="M-20 100 C120 130 240 80 330 100 S530 80 720 50"/>
+              </svg>
+              <div class="area area-a"></div><div class="area area-b"></div><div class="area area-c"></div>
+              <div class="map-outages" id="mapOutages"><p>Outage locations will appear here when reports are submitted.</p></div>
+              <div class="map-legend"><span><i class="active-dot"></i> Active</span><span><i class="resolved-dot"></i> Resolved</span></div>
+            </div>
+          </section>
+
+          <aside class="panel activity-panel">
+            <div class="panel-header"><div><p class="eyebrow">NEARBY</p><h2>Recent activity</h2></div><button class="text-button" id="viewAllButton">View incidents</button></div>
+            <div class="activity-list" id="activityList"><p class="empty-state">No recent reports yet.</p></div>
+          </aside>
+        </div>
+
+        <section class="panel table-panel">
+          <div class="panel-header">
+            <div><p class="eyebrow">INCIDENTS</p><h2>Active outages</h2></div>
+            <button class="filter-button" id="historyButton">Show history</button>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead><tr><th>Area</th><th>Status</th><th>Affected</th><th>Est. restore</th><th>Confirmed</th><th></th></tr></thead>
+              <tbody id="outageTable">
+                <tr><td colspan="6" class="empty-state">Loading live outage records…</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </section>
+      </section>
+    </main>
+
+    <div class="modal-backdrop" id="reportModal" aria-hidden="true">
+      <div class="modal" role="dialog" aria-modal="true" aria-labelledby="modalTitle">
+        <div class="modal-header"><div><p class="eyebrow">COMMUNITY REPORT</p><h2 id="modalTitle">Report a power outage</h2></div><button class="close-button" id="closeModal" aria-label="Close">×</button></div>
+        <form id="reportForm">
+          <div class="form-grid">
+            <label><span>Your name</span><input name="name" placeholder="Enter your name" required /></label>
+            <label><span>Mobile number</span><input name="mobile" type="tel" placeholder="+1 555 000 0000" required /></label>
+          </div>
+          <label><span>Area or locality</span><input name="area" placeholder="Enter your area" required /></label>
+          <div class="form-grid">
+            <label><span>Transformer (optional)</span><select name="transformer_id" id="reportTransformer"><option value="">Not sure / not listed</option></select></label>
+            <label><span>Electrical line or group (optional)</span><select name="line_group" id="reportLine"><option value="">Select a transformer first</option></select></label>
+          </div>
+          <div class="form-grid">
+            <label><span>Issue type</span><select name="issue" required><option value="">Select issue</option><option>Complete outage</option><option>Low voltage</option><option>Frequent power cuts</option><option>Damaged line or pole</option></select></label>
+            <label><span>Outage start time</span><input name="time" type="datetime-local" required /></label>
+          </div>
+          <div class="form-grid">
+            <label><span>Affected houses</span><input name="houses" type="number" min="1" placeholder="Estimated number" /></label>
+            <label><span>Photo (optional)</span><input name="photo" type="file" accept="image/*" /></label>
+          </div>
+          <label><span>Description</span><textarea name="description" rows="3" placeholder="Add useful details"></textarea></label>
+          <p class="privacy-note">Contact details are private and visible only to authorized administrators. SMS delivery is currently in demo mode.</p>
+          <button type="submit" class="submit-button">Submit outage report</button>
+        </form>
+      </div>
+    </div>
+
+    <div class="toast" id="toast"><div class="toast-icon">✓</div><div><strong>Report submitted</strong><p>Thank you. Your report has been added.</p></div></div>
+
+    <script src="script.js" defer></script>
+  </body>
+</html>
