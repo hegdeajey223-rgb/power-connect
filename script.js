@@ -7,6 +7,12 @@ const reportForm = document.getElementById("reportForm");
 const toast = document.getElementById("toast");
 const transformerSelect = document.getElementById("reportTransformer");
 const lineSelect = document.getElementById("reportLine");
+const houseIdentifierInput = document.getElementById("reportHouseIdentifier");
+const supplyStatusSelect = document.getElementById("reportSupplyStatus");
+const areaInput = document.getElementById("reportArea");
+const issueSelect = document.getElementById("reportIssue");
+const failureTimeInput = document.getElementById("reportTime");
+const reportSubmitButton = reportForm.querySelector('button[type="submit"]');
 let latestDashboard = null;
 let showHistory = false;
 
@@ -42,6 +48,15 @@ function closeReportModal() {
   reportModal.classList.remove("open");
   reportModal.setAttribute("aria-hidden", "true");
   document.body.style.overflow = "";
+}
+
+function updateReportRequirements() {
+  const isOutageReport = supplyStatusSelect.value === "off";
+  houseIdentifierInput.required = !isOutageReport;
+  areaInput.required = isOutageReport && !houseIdentifierInput.value.trim();
+  issueSelect.required = isOutageReport;
+  failureTimeInput.required = isOutageReport;
+  reportSubmitButton.textContent = isOutageReport ? "Submit outage report" : "Update power status";
 }
 
 function statusLabel(status) {
@@ -135,6 +150,10 @@ transformerSelect.addEventListener("change", () => {
   }
 });
 
+supplyStatusSelect.addEventListener("change", updateReportRequirements);
+houseIdentifierInput.addEventListener("input", updateReportRequirements);
+updateReportRequirements();
+
 async function loadDashboard() {
   const response = await fetch("/api/dashboard", { cache: "no-store" });
   if (!response.ok) throw new Error("Unable to load outage data.");
@@ -189,15 +208,20 @@ reportForm.addEventListener("submit", async (event) => {
     if (!response.ok) throw new Error(result.error || "Unable to submit your report.");
     closeReportModal();
     reportForm.reset();
+    updateReportRequirements();
     lineSelect.innerHTML = '<option value="">Select a transformer first</option>';
     lineSelect.disabled = true;
     await loadDashboard();
-    setToast("Report received", "Your anonymous outage report was saved. Personal details and photos were discarded.");
+    if (result.supply_status === "on") {
+      setToast("Power status updated", "The registered home is marked ON. The outage is resolved when no homes remain without power.");
+    } else {
+      setToast("Report received", "Your anonymous outage report was saved. Personal details and photos were discarded.");
+    }
   } catch (error) {
     setToast("Could not submit report", error.message, true);
   } finally {
     submitButton.disabled = false;
-    submitButton.textContent = "Submit outage report";
+    updateReportRequirements();
   }
 });
 

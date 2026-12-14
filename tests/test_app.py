@@ -17,6 +17,9 @@ class PowerConnectTests(unittest.TestCase):
         self.addCleanup(admin.close)
         self.assertEqual(public.status_code, 200)
         self.assertIn(b"Live outage map", public.data)
+        self.assertIn(b'name="house_identifier"', public.data)
+        self.assertIn(b'name="supply_status"', public.data)
+        self.assertIn(b"Power failure time", public.data)
         self.assertEqual(admin.status_code, 200)
         self.assertIn(b"Outage management", admin.data)
 
@@ -155,6 +158,195 @@ class PowerConnectTests(unittest.TestCase):
         self.assertEqual(report_values[1:3], (None, None))
         self.assertEqual(report_values[6:], ("", None, None))
         self.assertNotIn("Private test description", repr(connection.statements))
+
+    def test_registered_house_outage_updates_status_without_storing_contact(self):
+        house = {
+            "house_id": "H-101",
+            "consumer_id": "C-101",
+            "transformer_id": "T-1",
+            "line_group": "LINE-A",
+            "registered_mobile": "+1 555 123 4567",
+            "area": "Demo Area",
+        }
+
+        class Result:
+            rowcount = 1
+
+            def __init__(self, row=None, rows=None):
+                self.row = row
+                self.rows = rows or []
+
+            def fetchone(self):
+                return self.row
+
+            def fetchall(self):
+                return self.rows
+
+        class Connection:
+            def __init__(self):
+                self.statements = []
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_args):
+                return False
+
+            def execute(self, query, parameters=None):
+                normalized_query = " ".join(query.split())
+                self.statements.append((normalized_query, parameters))
+                if "FROM houses h JOIN transformers" in normalized_query:
+                    return Result(house)
+                if normalized_query.startswith("SELECT id FROM outages"):
+                    return Result({"id": 51})
+                if "COUNT(*)::INTEGER AS count FROM houses" in normalized_query:
+                    return Result({"count": 1})
+                if normalized_query.startswith("SELECT 1 FROM houses"):
+                    return Result({"exists": 1})
+                if normalized_query.startswith("INSERT INTO resident_reports"):
+                    return Result({"id": 71})
+                return Result(rows=[])
+
+        connection = Connection()
+        with patch.object(powerconnect, "ensure_schema"):
+            with patch.object(powerconnect, "get_connection", return_value=connection):
+                response = self.client.post(
+                    "/api/reports",
+                    data={
+                        "name": "Private Test Name",
+                        "mobile": "+15551234567",
+                        "house_identifier": "C-101",
+                        "supply_status": "off",
+                        "area": "",
+                        "issue": "Complete outage",
+                        "time": "2026-12-14T12:00",
+                        "transformer_id": "",
+                        "line_group": "",
+                    },
+                )
+        self.addCleanup(response.close)
+        self.assertEqual(response.status_code, 201)
+        self.assertEqual(response.json["supply_status"], "off")
+        house_update = next(
+            (query, values) for query, values in connection.statements
+            if query.startswith("UPDATE houses SET supply_status = 'off'")
+        )
+        self.assertEqual(house_update[1][1], "H-101")
+        report_insert = next(
+            (query, values) for query, values in connection.statements
+            if query.startswith("INSERT INTO resident_reports")
+        )
+        self.assertEqual(report_insert[1][1:3], (None, None))
+        self.assertNotIn("+15551234567", repr([
+            (query, values) for query, values in connection.statements
+            if query.startswith(("INSERT", "UPDATE"))
+        ]))
+
+    def test_registered_house_power_restoration_resolves_empty_line_outage(self):
+        house = {
+            "house_id": "H-101",
+            "consumer_id": "C-101",
+            "transformer_id": "T-1",
+            "line_group": "LINE-A",
+            "registered_mobile": "+1 555 123 4567",
+            "area": "Demo Area",
+        }
+
+        class Result:
+            rowcount = 1
+
+            def __init__(self, row=None):
+                self.row = row
+
+            def fetchone(self):
+                return self.row
+
+        class Connection:
+            def __init__(self):
+                self.statements = []
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_args):
+                return False
+
+            def execute(self, query, parameters=None):
+                normalized_query = " ".join(query.split())
+                self.statements.append((normalized_query, parameters))
+                if "FROM houses h JOIN transformers" in normalized_query:
+                    return Result(house)
+                if normalized_query.startswith("SELECT id FROM outages"):
+                    return Result({"id": 51})
+                if "COUNT(*)::INTEGER AS count FROM houses" in normalized_query:
+                    return Result({"count": 0})
+                return Result()
+
+        connection = Connection()
+        with patch.object(powerconnect, "ensure_schema"):
+            with patch.object(powerconnect, "get_connection", return_value=connection):
+                response = self.client.post(
+                    "/api/reports",
+                    data={
+                        "name": "Private Test Name",
+                        "mobile": "+1 555 123 4567",
+                        "house_identifier": "H-101",
+                        "supply_status": "on",
+                    },
+                )
+        self.addCleanup(response.close)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json["supply_status"], "on")
+        self.assertTrue(any("SET status = 'resolved'" in query for query, _ in connection.statements))
+        self.assertTrue(any("notification_type" in query for query, _ in connection.statements))
+        self.assertFalse(any(query.startswith("INSERT INTO resident_reports") for query, _ in connection.statements))
+
+    def test_registered_house_status_rejects_unmatched_mobile(self):
+        house = {
+            "house_id": "H-101",
+            "consumer_id": "C-101",
+            "transformer_id": "T-1",
+            "line_group": "LINE-A",
+            "registered_mobile": "+1 555 123 4567",
+            "area": "Demo Area",
+        }
+
+        class Result:
+            def fetchone(self):
+                return house
+
+        class Connection:
+            def __init__(self):
+                self.statements = []
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_args):
+                return False
+
+            def execute(self, query, parameters=None):
+                self.statements.append((query, parameters))
+                return Result()
+
+        connection = Connection()
+        with patch.object(powerconnect, "ensure_schema"):
+            with patch.object(powerconnect, "get_connection", return_value=connection):
+                response = self.client.post(
+                    "/api/reports",
+                    data={
+                        "name": "Demo Resident",
+                        "mobile": "+1 555 000 0000",
+                        "house_identifier": "H-101",
+                        "supply_status": "off",
+                        "issue": "Complete outage",
+                        "time": "2026-12-14T12:00",
+                    },
+                )
+        self.addCleanup(response.close)
+        self.assertEqual(response.status_code, 400)
+        self.assertIn(b"do not match", response.data)
+        self.assertEqual(len(connection.statements), 1)
 
     def test_datetime_accepts_timezone_aware_iso_values(self):
         parsed = powerconnect.parse_datetime("2026-12-14T12:00:00+05:30", "Failure time")

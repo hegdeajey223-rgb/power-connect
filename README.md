@@ -7,8 +7,10 @@ SMS provider.
 
 ## What it does
 
-- Public visitors can report outages, attach an optional image, and confirm an
-  active community outage.
+- Public visitors can report outages, confirm an active community outage, or
+  update a registered house's ON/OFF status using its House/Consumer ID and
+  registered mobile number. The mobile number is checked but is not saved with
+  a report.
 - The public dashboard shows database-backed outage counts, area, status,
   affected-house estimate, restoration estimate, and confirmations. The map is
   intentionally labelled schematic because reports do not collect coordinates.

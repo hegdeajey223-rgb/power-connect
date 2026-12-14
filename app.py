@@ -286,7 +286,14 @@ def record_demo_notifications(connection, outage_id: int, transformer_id: str, l
     return len(rows)
 
 
-def create_line_outage(connection, transformer_id: str, line_group: str, created_by: str, failure_at):
+def create_line_outage(
+    connection,
+    transformer_id: str,
+    line_group: str,
+    created_by: str,
+    failure_at,
+    issue_type: str = "Complete outage",
+):
     existing = connection.execute(
         """
         SELECT id FROM outages
@@ -308,10 +315,10 @@ def create_line_outage(connection, transformer_id: str, line_group: str, created
             """
             INSERT INTO outages
                 (transformer_id, line_group, area, issue_type, start_at, created_by)
-            VALUES (%s, %s, %s, 'Complete outage', %s, %s)
+            VALUES (%s, %s, %s, %s, %s, %s)
             RETURNING id
             """,
-            (transformer_id, line_group, transformer["area"], failure_at, created_by),
+            (transformer_id, line_group, transformer["area"], issue_type, failure_at, created_by),
         ).fetchone()
         outage_id = row["id"]
 
@@ -431,20 +438,37 @@ def public_options():
 def submit_report():
     try:
         text_value(request.form, "name", 100)
-        parse_mobile(request.form.get("mobile"))
-        area = text_value(request.form, "area", 150)
-        issue_type = text_value(request.form, "issue", 40)
-        if issue_type not in ALLOWED_ISSUES:
+        mobile = parse_mobile(request.form.get("mobile"))
+        supply_status = request.form.get("supply_status", "off").lower()
+        if supply_status not in {"on", "off"}:
+            raise ValueError("Power supply status must be ON or OFF.")
+        house_identifier = text_value(request.form, "house_identifier", 100, required=False)
+        if supply_status == "on" and not house_identifier:
+            raise ValueError("Enter a registered House ID or Consumer ID to report restored power.")
+        area = text_value(
+            request.form,
+            "area",
+            150,
+            required=supply_status == "off" and not house_identifier,
+        )
+        issue_type = text_value(request.form, "issue", 40, required=supply_status == "off")
+        if issue_type and issue_type not in ALLOWED_ISSUES:
             raise ValueError("Choose a supported issue type.")
-        start_at = parse_datetime(request.form.get("time"), "Outage start time")
+        start_at = (
+            parse_datetime(request.form.get("time"), "Power failure time")
+            if supply_status == "off"
+            else datetime.now(timezone.utc)
+        )
         text_value(request.form, "description", 1000, required=False)
         transformer_id = text_value(request.form, "transformer_id", 100, required=False)
         line_group = text_value(request.form, "line_group", 100, required=False)
-        affected = request.form.get("houses", "1")
-        try:
-            affected_houses = max(1, min(int(affected or "1"), 10000))
-        except ValueError as error:
-            raise ValueError("Affected houses must be a whole number.") from error
+        affected_houses = 1
+        if supply_status == "off":
+            affected = request.form.get("houses", "1")
+            try:
+                affected_houses = max(1, min(int(affected or "1"), 10000))
+            except ValueError as error:
+                raise ValueError("Affected houses must be a whole number.") from error
         parse_photo()
         if bool(transformer_id) != bool(line_group):
             raise ValueError("Select both a transformer and line group, or leave both blank.")
@@ -452,6 +476,103 @@ def submit_report():
         return jsonify(error=str(error)), 400
 
     with get_connection() as connection:
+        if house_identifier:
+            house = connection.execute(
+                """
+                SELECT h.house_id, h.consumer_id, h.transformer_id, h.line_group,
+                       h.registered_mobile, t.area
+                FROM houses h JOIN transformers t USING (transformer_id)
+                WHERE h.house_id = %s OR h.consumer_id = %s
+                LIMIT 1
+                """,
+                (house_identifier, house_identifier),
+            ).fetchone()
+            if (
+                not house
+                or re.sub(r"\D", "", mobile)
+                != re.sub(r"\D", "", house["registered_mobile"])
+            ):
+                return jsonify(error="House/Consumer ID and registered mobile number do not match."), 400
+            if transformer_id and transformer_id != house["transformer_id"]:
+                return jsonify(error="That ID does not belong to the selected transformer."), 400
+            if line_group and line_group != house["line_group"]:
+                return jsonify(error="That ID does not belong to the selected line/group."), 400
+            transformer_id = house["transformer_id"]
+            line_group = house["line_group"]
+            area = house["area"]
+
+            if supply_status == "on":
+                connection.execute(
+                    """
+                    UPDATE houses SET supply_status = 'on', failure_at = NULL, updated_at = NOW()
+                    WHERE house_id = %s
+                    """,
+                    (house["house_id"],),
+                )
+                outage = connection.execute(
+                    """
+                    SELECT id FROM outages
+                    WHERE transformer_id = %s AND line_group = %s AND status <> 'resolved'
+                    ORDER BY created_at DESC LIMIT 1
+                    """,
+                    (transformer_id, line_group),
+                ).fetchone()
+                if outage:
+                    remaining = count_line_houses(connection, transformer_id, line_group, "off")
+                    connection.execute(
+                        "UPDATE outages SET affected_houses = %s WHERE id = %s",
+                        (remaining, outage["id"]),
+                    )
+                    if remaining:
+                        connection.execute(
+                            """
+                            INSERT INTO notification_events (outage_id, house_id, notification_type)
+                            SELECT %s, %s, 'restoration'
+                            WHERE EXISTS (
+                                SELECT 1 FROM notification_events
+                                WHERE outage_id = %s AND house_id = %s
+                                  AND notification_type = 'outage'
+                            )
+                            ON CONFLICT (outage_id, house_id, notification_type) DO NOTHING
+                            """,
+                            (outage["id"], house["house_id"], outage["id"], house["house_id"]),
+                        )
+                    else:
+                        connection.execute(
+                            """
+                            INSERT INTO notification_events (outage_id, house_id, notification_type)
+                            SELECT outage_id, house_id, 'restoration'
+                            FROM notification_events
+                            WHERE outage_id = %s AND notification_type = 'outage'
+                            ON CONFLICT (outage_id, house_id, notification_type) DO NOTHING
+                            """,
+                            (outage["id"],),
+                        )
+                        connection.execute(
+                            """
+                            UPDATE outages SET status = 'resolved', resolved_at = NOW()
+                            WHERE id = %s
+                            """,
+                            (outage["id"],),
+                        )
+                return jsonify(message="Power status updated.", supply_status="on")
+
+            connection.execute(
+                """
+                UPDATE houses SET supply_status = 'off', failure_at = %s, updated_at = NOW()
+                WHERE house_id = %s
+                """,
+                (start_at, house["house_id"]),
+            )
+            create_line_outage(
+                connection,
+                transformer_id,
+                line_group,
+                "resident",
+                start_at,
+                issue_type or "Complete outage",
+            )
+
         if transformer_id:
             known = connection.execute(
                 """
@@ -515,7 +636,7 @@ def submit_report():
             (outage_id, None, None, issue_type, start_at, affected_houses,
              "", None, None),
         ).fetchone()
-        return jsonify(message="Outage report received.", outage_id=outage_id,
+        return jsonify(message="Outage report received.", supply_status="off", outage_id=outage_id,
                        report_id=report["id"]), 201
 
 

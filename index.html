@@ -142,23 +142,27 @@
         <form id="reportForm">
           <div class="form-grid">
             <label><span>Your name</span><input name="name" placeholder="Enter your name" required /></label>
-            <label><span>Mobile number</span><input name="mobile" type="tel" placeholder="+1 555 000 0000" required /></label>
+            <label><span>Registered mobile number</span><input name="mobile" type="tel" placeholder="+country code" required /></label>
           </div>
-          <label><span>Area or locality</span><input name="area" placeholder="Enter your area" required /></label>
+          <div class="form-grid">
+            <label><span>House ID / Consumer ID (optional)</span><input name="house_identifier" id="reportHouseIdentifier" placeholder="Enter a registered ID" /></label>
+            <label><span>Power supply status</span><select name="supply_status" id="reportSupplyStatus" required><option value="off">OFF — report an outage</option><option value="on">ON — report restored power</option></select></label>
+          </div>
+          <label><span>Area or locality</span><input name="area" id="reportArea" placeholder="Enter your area" /></label>
           <div class="form-grid">
             <label><span>Transformer (optional)</span><select name="transformer_id" id="reportTransformer"><option value="">Not sure / not listed</option></select></label>
             <label><span>Electrical line or group (optional)</span><select name="line_group" id="reportLine"><option value="">Select a transformer first</option></select></label>
           </div>
           <div class="form-grid">
-            <label><span>Issue type</span><select name="issue" required><option value="">Select issue</option><option>Complete outage</option><option>Low voltage</option><option>Frequent power cuts</option><option>Damaged line or pole</option></select></label>
-            <label><span>Outage start time</span><input name="time" type="datetime-local" required /></label>
+            <label><span>Issue type</span><select name="issue" id="reportIssue"><option value="">Select issue</option><option>Complete outage</option><option>Low voltage</option><option>Frequent power cuts</option><option>Damaged line or pole</option></select></label>
+            <label><span>Power failure time</span><input name="time" id="reportTime" type="datetime-local" /></label>
           </div>
           <div class="form-grid">
             <label><span>Affected houses</span><input name="houses" type="number" min="1" placeholder="Estimated number" /></label>
             <label><span>Photo (optional)</span><input name="photo" type="file" accept="image/*" /></label>
           </div>
           <label><span>Description</span><textarea name="description" rows="3" placeholder="Add useful details"></textarea></label>
-          <p class="privacy-note">Your name, mobile number, description, and photo are discarded after submission. Anonymous outage details remain for tracking. SMS is in demo mode.</p>
+          <p class="privacy-note">For ON/OFF updates, enter a registered House ID or Consumer ID and its registered mobile number. The number is checked but not stored in your report. Name, mobile, description, and photo are discarded; anonymous outage details remain for tracking. SMS is in demo mode.</p>
           <button type="submit" class="submit-button">Submit outage report</button>
         </form>
       </div>
