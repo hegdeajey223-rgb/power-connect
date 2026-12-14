@@ -1,3 +1,4 @@
+import io
 import os
 import unittest
 from unittest.mock import patch
@@ -59,6 +60,61 @@ class PowerConnectTests(unittest.TestCase):
             )
         self.assertEqual(response.status_code, 400)
         self.assertIn(b"valid phone number", response.data)
+
+    def test_report_discards_personal_details_and_photo_before_database_write(self):
+        class Result:
+            def __init__(self, row=None):
+                self.row = row
+
+            def fetchone(self):
+                return self.row
+
+        class Connection:
+            def __init__(self):
+                self.statements = []
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_args):
+                return False
+
+            def execute(self, query, parameters=None):
+                self.statements.append((query, parameters))
+                if "SELECT id FROM outages" in query:
+                    return Result()
+                if "INSERT INTO outages" in query:
+                    return Result({"id": 41})
+                if "INSERT INTO resident_reports" in query:
+                    return Result({"id": 42})
+                raise AssertionError(f"Unexpected query: {query}")
+
+        connection = Connection()
+        with patch.object(powerconnect, "ensure_schema"):
+            with patch.object(powerconnect, "get_connection", return_value=connection):
+                response = self.client.post(
+                    "/api/reports",
+                    data={
+                        "name": "Private Test Name",
+                        "mobile": "+1 555 123 4567",
+                        "area": "Demo Area",
+                        "issue": "Complete outage",
+                        "time": "2026-12-14T12:00:00Z",
+                        "description": "Private test description",
+                        "houses": "2",
+                        "photo": (io.BytesIO(b"\xff\xd8\xfftest"), "photo.jpg", "image/jpeg"),
+                    },
+                )
+        self.addCleanup(response.close)
+        self.assertEqual(response.status_code, 201)
+        report_query, report_values = next(
+            (query, values) for query, values in connection.statements
+            if "INSERT INTO resident_reports" in query
+        )
+        self.assertNotIn("Private Test Name", report_query)
+        self.assertEqual(report_values[1:3], (None, None))
+        self.assertEqual(report_values[6:], ("", None, None))
+        self.assertNotIn("Private test description", repr(connection.statements))
 
     def test_datetime_accepts_timezone_aware_iso_values(self):
         parsed = powerconnect.parse_datetime("2026-12-14T12:00:00+05:30", "Failure time")

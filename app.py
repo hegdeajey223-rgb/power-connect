@@ -136,6 +136,31 @@ def ensure_schema() -> None:
                     ON resident_reports(outage_id, created_at DESC);
                 """
             )
+            connection.execute(
+                """
+                ALTER TABLE resident_reports
+                    ALTER COLUMN reporter_name DROP NOT NULL,
+                    ALTER COLUMN reporter_mobile DROP NOT NULL
+                """
+            )
+            connection.execute(
+                """
+                UPDATE resident_reports
+                SET reporter_name = NULL,
+                    reporter_mobile = NULL,
+                    description = '',
+                    photo_data = NULL,
+                    photo_mime = NULL
+                """
+            )
+            connection.execute(
+                """
+                UPDATE outages
+                SET description = ''
+                WHERE created_by = 'resident'
+                   OR id IN (SELECT outage_id FROM resident_reports);
+                """
+            )
         schema_ready = True
 
 
@@ -405,14 +430,14 @@ def public_options():
 @app.post("/api/reports")
 def submit_report():
     try:
-        name = text_value(request.form, "name", 100)
-        mobile = parse_mobile(request.form.get("mobile"))
+        text_value(request.form, "name", 100)
+        parse_mobile(request.form.get("mobile"))
         area = text_value(request.form, "area", 150)
         issue_type = text_value(request.form, "issue", 40)
         if issue_type not in ALLOWED_ISSUES:
             raise ValueError("Choose a supported issue type.")
         start_at = parse_datetime(request.form.get("time"), "Outage start time")
-        description = text_value(request.form, "description", 1000, required=False)
+        text_value(request.form, "description", 1000, required=False)
         transformer_id = text_value(request.form, "transformer_id", 100, required=False)
         line_group = text_value(request.form, "line_group", 100, required=False)
         affected = request.form.get("houses", "1")
@@ -420,7 +445,7 @@ def submit_report():
             affected_houses = max(1, min(int(affected or "1"), 10000))
         except ValueError as error:
             raise ValueError("Affected houses must be a whole number.") from error
-        photo_data, photo_mime = parse_photo()
+        parse_photo()
         if bool(transformer_id) != bool(line_group):
             raise ValueError("Select both a transformer and line group, or leave both blank.")
     except ValueError as error:
@@ -460,23 +485,22 @@ def submit_report():
             connection.execute(
                 """
                 UPDATE outages
-                SET affected_houses = GREATEST(affected_houses, %s),
-                    description = CASE WHEN description = '' THEN %s ELSE description END
+                SET affected_houses = GREATEST(affected_houses, %s)
                 WHERE id = %s
                 """,
-                (affected_houses, description, outage_id),
+                (affected_houses, outage_id),
             )
         else:
             row = connection.execute(
                 """
                 INSERT INTO outages
                     (transformer_id, line_group, area, issue_type, start_at,
-                     affected_houses, description, created_by)
-                VALUES (%s, %s, %s, %s, %s, %s, %s, 'resident')
+                     affected_houses, created_by)
+                VALUES (%s, %s, %s, %s, %s, %s, 'resident')
                 RETURNING id
                 """,
                 (transformer_id or None, line_group or None, area, issue_type,
-                 start_at, affected_houses, description),
+                 start_at, affected_houses),
             ).fetchone()
             outage_id = row["id"]
 
@@ -488,8 +512,8 @@ def submit_report():
             VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
             RETURNING id
             """,
-            (outage_id, name, mobile, issue_type, start_at, affected_houses,
-             description, photo_data, photo_mime),
+            (outage_id, None, None, issue_type, start_at, affected_houses,
+             "", None, None),
         ).fetchone()
         return jsonify(message="Outage report received.", outage_id=outage_id,
                        report_id=report["id"]), 201
@@ -621,8 +645,8 @@ def admin_overview():
         outages = outage_rows(connection)
         reports = connection.execute(
             """
-            SELECT r.id, r.outage_id, r.reporter_name, r.reporter_mobile, r.issue_type,
-                   r.start_at, r.affected_houses, r.description, r.photo_mime,
+            SELECT r.id, r.outage_id, r.issue_type,
+                   r.start_at, r.affected_houses,
                    r.review_status, r.created_at, o.area
             FROM resident_reports r JOIN outages o ON o.id = r.outage_id
             ORDER BY r.created_at DESC LIMIT 100
@@ -823,25 +847,6 @@ def review_report(report_id: int):
         if result.rowcount == 0:
             return jsonify(error="Report was not found."), 404
     return jsonify(updated=True)
-
-
-@app.get("/api/admin/reports/<int:report_id>/photo")
-@require_admin
-def report_photo(report_id: int):
-    with get_connection() as connection:
-        report = connection.execute(
-            "SELECT photo_data, photo_mime FROM resident_reports WHERE id = %s",
-            (report_id,),
-        ).fetchone()
-    if not report or not report["photo_data"]:
-        abort(404)
-    from flask import Response
-
-    return Response(
-        report["photo_data"],
-        mimetype=report["photo_mime"],
-        headers={"X-Content-Type-Options": "nosniff", "Cache-Control": "private, no-store"},
-    )
 
 
 @app.errorhandler(psycopg.Error)

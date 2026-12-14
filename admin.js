@@ -109,9 +109,9 @@ function renderOverview(data) {
   reportTable.innerHTML = data.reports.length
     ? data.reports.map((report) => `<tr>
         <td>#${report.id} · ${escapeHtml(report.area)}<small>${formatTime(report.created_at)}</small></td>
-        <td><strong>${escapeHtml(report.reporter_name)}</strong><small>${escapeHtml(report.reporter_mobile)}</small></td>
-        <td>${escapeHtml(report.issue_type)} · ${report.affected_houses} homes<small>${escapeHtml(report.description || "No description")}</small></td>
-        <td>${report.photo_mime ? `<a class="public-link" target="_blank" rel="noreferrer" href="/api/admin/reports/${report.id}/photo">View image</a>` : "—"}</td>
+        <td><strong>Anonymous resident</strong><small>Contact not retained</small></td>
+        <td>${escapeHtml(report.issue_type)} · ${report.affected_houses} homes<small>Personal details discarded after submission</small></td>
+        <td>Not retained</td>
         <td><span class="table-status ${report.review_status === "pending" ? "investigating" : report.review_status === "reviewed" ? "resolved-status" : "assessing"}">${escapeHtml(report.review_status)}</span>
           ${report.review_status === "pending" ? `<button class="small-action" data-review="${report.id}" data-review-status="reviewed">Review</button><button class="small-action danger-action" data-review="${report.id}" data-review-status="rejected">Reject</button>` : ""}
         </td>

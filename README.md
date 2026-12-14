@@ -21,10 +21,13 @@ SMS provider.
 - An optional device endpoint accepts authenticated ON/OFF updates from a
   prototype sensor or simulator.
 
-Resident name, mobile, description, and any uploaded photo are kept in the
-database and are only returned through authenticated admin routes. Use sample
-data for a classroom demo; do not enter real customer information until the
-project has been reviewed for operational security and privacy requirements.
+Resident name, mobile number, description, and uploaded photo are validated
+while the report is submitted but are not stored. Any such details retained
+from earlier submissions are cleared when the updated app next connects to the
+database. The anonymous report keeps only outage-relevant fields such as area,
+issue type, time, and affected-house estimate. Registered household mobile
+numbers remain in the database for the simulated targeted-notification
+workflow.
 
 ## Run locally
 

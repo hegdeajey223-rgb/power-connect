@@ -192,7 +192,7 @@ reportForm.addEventListener("submit", async (event) => {
     lineSelect.innerHTML = '<option value="">Select a transformer first</option>';
     lineSelect.disabled = true;
     await loadDashboard();
-    setToast("Report received", "Your outage report is saved for administrator review.");
+    setToast("Report received", "Your anonymous outage report was saved. Personal details and photos were discarded.");
   } catch (error) {
     setToast("Could not submit report", error.message, true);
   } finally {
