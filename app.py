@@ -397,23 +397,33 @@ def parse_photo():
 
 def outage_rows(connection, active_only: bool = False):
     condition = "WHERE o.status <> 'resolved'" if active_only else ""
-    return connection.execute(
+    rows = connection.execute(
         f"""
         SELECT o.id, o.transformer_id, o.line_group, o.area, o.issue_type, o.status,
                o.start_at, o.estimated_restore, o.affected_houses, o.description,
-               o.created_at, o.resolved_at,
-               COALESCE(NULLIF(o.affected_houses, 0), 0) AS affected_count,
-               COUNT(DISTINCT c.voter_hash)::INTEGER AS confirmation_count,
-               COUNT(DISTINCT r.id)::INTEGER AS report_count
+               o.created_at, o.resolved_at
         FROM outages o
-        LEFT JOIN outage_confirmations c ON c.outage_id = o.id
-        LEFT JOIN resident_reports r ON r.outage_id = o.id AND r.review_status <> 'rejected'
         {condition}
-        GROUP BY o.id
         ORDER BY CASE WHEN o.status = 'resolved' THEN 1 ELSE 0 END,
                  o.created_at DESC
         """,
     ).fetchall()
+    for outage in rows:
+        confirmation = connection.execute(
+            "SELECT COUNT(*)::INTEGER AS count FROM outage_confirmations WHERE outage_id = %s",
+            (outage["id"],),
+        ).fetchone()
+        reports = connection.execute(
+            """
+            SELECT COUNT(*)::INTEGER AS count FROM resident_reports
+            WHERE outage_id = %s AND review_status <> 'rejected'
+            """,
+            (outage["id"],),
+        ).fetchone()
+        outage["affected_count"] = outage["affected_houses"] or 0
+        outage["confirmation_count"] = confirmation["count"]
+        outage["report_count"] = reports["count"]
+    return rows
 
 
 def count_line_houses(connection, transformer_id: str, line_group: str, status: str | None = None) -> int:
